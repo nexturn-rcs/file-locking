@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import FileList from "./FileList";
-import { login, getUserFromToken, logout } from "./auth";
+import { login, getUserFromToken, logout, forceFreshLogin } from "./auth";
 
 function App() {
   const [user, setUser] = useState(null);
@@ -9,8 +9,19 @@ function App() {
     const u = getUserFromToken();
     if (u) {
       setUser(u);
+      // Set session marker after successful token validation
+      sessionStorage.setItem("cognito_session", "active");
     } else {
-      login(); // redirect to Cognito login if not logged in
+      // Check if we have stale localStorage data without valid session
+      const storedUsername = localStorage.getItem("username");
+      const hasSession = sessionStorage.getItem("cognito_session");
+      
+      if (storedUsername && !hasSession) {
+        forceFreshLogin();
+      } else {
+        // Fresh page load, normal login
+        login();
+      }
     }
   }, []);
 
@@ -39,7 +50,7 @@ function App() {
           <FileList />
         </>
       )}
-       {/* <FileList />  */}
+       <FileList /> 
     </div>
   );
 }

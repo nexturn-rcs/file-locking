@@ -47,6 +47,7 @@ const FileList = () => {
   const fileInputRef = useRef();
   const folderInputRef = useRef();
   const directoryFileInputRef = useRef();
+  const directoryFolderInputRef = useRef();
 
   // Search functionality
   const performSearch = async (query) => {
@@ -283,11 +284,12 @@ const FileList = () => {
   };
 
   // ✅ Upload via pre-signed URL for large files (directory version)
-  const uploadViaPresignedUrlDirectory = async (file, targetDir, comment = null) => {
-    console.log(`🚀 Large directory file upload: ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`);
+  const uploadViaPresignedUrlDirectory = async (file, targetDir, comment = null, relativePath = null) => {
+    const filePath = relativePath || file.name;
+    console.log(`🚀 Large directory file upload: ${filePath} (${(file.size / 1024 / 1024).toFixed(2)} MB)`);
     
     try {
-      const fileKey = `${targetDir}/${file.name}`;
+      const fileKey = `${targetDir}/${filePath}`;
       
       // Step 1: Request pre-signed URL from Lambda
       const getUrlPayload = {
@@ -333,15 +335,16 @@ const FileList = () => {
   };
 
   // ✅ Upload via API Gateway for small files (directory version)
-  const uploadViaApiGatewayDirectory = async (file, targetDir, comment = null) => {
-    console.log(`📦 Small directory file upload: ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`);
+  const uploadViaApiGatewayDirectory = async (file, targetDir, comment = null, relativePath = null) => {
+    const filePath = relativePath || file.name;
+    console.log(`📦 Small directory file upload: ${filePath} (${(file.size / 1024 / 1024).toFixed(2)} MB)`);
     
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = async () => {
         try {
           const base64Content = reader.result.split(",")[1];
-          const fileKey = `${targetDir}/${file.name}`;
+          const fileKey = `${targetDir}/${filePath}`;
           const filePayload = {
             key: fileKey,
             content_base64: base64Content,
@@ -391,12 +394,15 @@ const FileList = () => {
   };
 
   const organizeFiles = (fileList) => {
+    console.log("OrganizeFiles input:", fileList.map(f => f.fileName));
+    
     const organized = [];
     const folderMap = {};
 
     const organizeNested = (items, currentMap, parentPath = "") => {
       items.forEach((file) => {
         const { fileName, locked, lockedBy, timestamp } = file;
+        console.log(`Processing file: ${fileName}, parentPath: ${parentPath}`);
 
         if (fileName.includes("/")) {
           const parts = fileName.split("/");
@@ -405,6 +411,8 @@ const FileList = () => {
           const fullFolderPath = parentPath
             ? `${parentPath}/${folderName}`
             : folderName;
+
+          console.log(`  Folder: ${folderName}, subPath: ${subPath}, fullPath: ${fullFolderPath}`);
 
           if (!currentMap[folderName]) {
             currentMap[folderName] = {
@@ -417,9 +425,11 @@ const FileList = () => {
               children: [],
               childrenMap: {},
             };
+            console.log(`  Created new folder: ${folderName}`);
           }
 
           if (subPath.includes("/")) {
+            console.log(`  Processing nested path: ${subPath}`);
             organizeNested(
               [
                 {
@@ -433,6 +443,7 @@ const FileList = () => {
               fullFolderPath
             );
           } else {
+            console.log(`  Adding file to folder: ${subPath}`);
             currentMap[folderName].children.push({
               fileName: subPath,
               fullPath: parentPath
@@ -445,6 +456,7 @@ const FileList = () => {
             });
           }
         } else {
+          console.log(`  Root level file: ${fileName}`);
           organized.push({
             fileName,
             locked,
@@ -741,6 +753,9 @@ const FileList = () => {
 
       const s3Res = Array.isArray(s3ResRaw) ? s3ResRaw : s3ResRaw.items || [];
 
+      // Debug: Log the raw S3 response to see what files are being returned
+      console.log("Raw S3 files:", s3Res.map(f => f.key));
+
       const lockMap = {};
       lockRes.forEach((item) => {
         lockMap[item.filename] = {
@@ -763,7 +778,11 @@ const FileList = () => {
         };
       });
 
+      console.log("Merged file data:", merged.map(f => f.fileName));
+
       const organized = organizeFiles(merged);
+      
+      console.log("Organized files structure:", organized);
 
       const fetchVersionsRecursively = async (items) => {
         return Promise.all(
@@ -950,7 +969,9 @@ const FileList = () => {
     // Initialize comments for directory files
     const initialComments = {};
     files.forEach((file) => {
-      const fileKey = `${targetDirectory}/${file.name}`;
+      // Use webkitRelativePath for folders to preserve structure, file.name for individual files
+      const relativePath = file.webkitRelativePath || file.name;
+      const fileKey = `${targetDirectory}/${relativePath}`;
       initialComments[fileKey] = "";
     });
     setFileComments(initialComments);
@@ -961,6 +982,7 @@ const FileList = () => {
     setTargetDirectory("");
     setFileComments({});
     if (directoryFileInputRef.current) directoryFileInputRef.current.value = "";
+    if (directoryFolderInputRef.current) directoryFolderInputRef.current.value = "";
   };
 
   const handleDirectoryFileUpload = async () => {
@@ -983,7 +1005,8 @@ const FileList = () => {
 
       directorySelectedFiles.forEach(file => {
         const fileSizeMB = file.size / (1024 * 1024);
-        console.log(`📁 ${targetDirectory}/${file.name}: ${fileSizeMB.toFixed(2)} MB`);
+        const relativePath = file.webkitRelativePath || file.name;
+        console.log(`📁 ${targetDirectory}/${relativePath}: ${fileSizeMB.toFixed(2)} MB`);
         
         if (file.size <= 10 * 1024 * 1024) { // ≤ 10 MB
           smallFiles.push(file);
@@ -1006,9 +1029,10 @@ const FileList = () => {
           
           const smallFilesPayload = await Promise.all(
             smallFiles.map(async (file) => {
-              const fileKey = `${targetDirectory}/${file.name}`;
+              const relativePath = file.webkitRelativePath || file.name;
+              const fileKey = `${targetDirectory}/${relativePath}`;
               const comment = fileComments[fileKey];
-              return await uploadViaApiGatewayDirectory(file, targetDirectory, comment);
+              return await uploadViaApiGatewayDirectory(file, targetDirectory, comment, relativePath);
             })
           );
 
@@ -1040,13 +1064,15 @@ const FileList = () => {
         
         const largeFilePromises = largeFiles.map(async (file) => {
           try {
-            const fileKey = `${targetDirectory}/${file.name}`;
+            const relativePath = file.webkitRelativePath || file.name;
+            const fileKey = `${targetDirectory}/${relativePath}`;
             const comment = fileComments[fileKey];
-            await uploadViaPresignedUrlDirectory(file, targetDirectory, comment);
-            return { success: true, filename: `${targetDirectory}/${file.name}` };
+            await uploadViaPresignedUrlDirectory(file, targetDirectory, comment, relativePath);
+            return { success: true, filename: fileKey };
           } catch (error) {
-            console.error(`Failed to upload large directory file ${file.name}:`, error);
-            return { success: false, filename: `${targetDirectory}/${file.name}`, error };
+            const relativePath = file.webkitRelativePath || file.name;
+            console.error(`Failed to upload large directory file ${relativePath}:`, error);
+            return { success: false, filename: `${targetDirectory}/${relativePath}`, error };
           }
         });
 
@@ -1688,7 +1714,15 @@ const FileList = () => {
             disabled={directoryUploading}
             className="select-files-button"
           >
-            Select Files
+            📄 Select Files
+          </Button>,
+          <Button
+            key="select-folder"
+            onClick={() => directoryFolderInputRef.current?.click()}
+            disabled={directoryUploading}
+            className="select-folder-button"
+          >
+            📁 Select Folder
           </Button>,
           <Button
             key="upload"
@@ -1708,7 +1742,7 @@ const FileList = () => {
             <span className="directory-path">{targetDirectory}</span>
           </div>
           <p className="instruction">
-            Select files to upload to this directory
+            Select files or folders to upload to this directory
           </p>
         </div>
 
@@ -1717,6 +1751,17 @@ const FileList = () => {
           ref={directoryFileInputRef}
           style={{ display: "none" }}
           multiple
+          onChange={handleDirectoryFileChange}
+          disabled={directoryUploading}
+        />
+        
+        <input
+          type="file"
+          ref={directoryFolderInputRef}
+          style={{ display: "none" }}
+          multiple
+          webkitdirectory="true"
+          directory="true"
           onChange={handleDirectoryFileChange}
           disabled={directoryUploading}
         />
@@ -1731,7 +1776,8 @@ const FileList = () => {
             </h4>
             <div className="file-list-with-comments">
               {directorySelectedFiles.map((file, index) => {
-                const fileKey = `${targetDirectory}/${file.name}`;
+                const relativePath = file.webkitRelativePath || file.name;
+                const fileKey = `${targetDirectory}/${relativePath}`;
                 
                 return (
                   <div key={index} className="file-item-with-comment">
